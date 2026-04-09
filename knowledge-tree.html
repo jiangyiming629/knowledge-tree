@@ -1,0 +1,770 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AI 知识树图谱</title>
+    <style>
+      :root {
+        --bg: #e6e6e8;
+        --text: #131313;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        margin: 0;
+        overflow: hidden;
+        background: var(--bg);
+        color: var(--text);
+        font-family: "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+      }
+
+      .page {
+        position: relative;
+        width: 100%;
+        height: 100%;
+      }
+
+      .top-header {
+        position: absolute;
+        z-index: 30;
+        top: calc(8px + env(safe-area-inset-top));
+        left: 50%;
+        transform: translateX(-50%);
+        width: min(96vw, 1500px);
+        display: flex;
+      }
+
+      .top-banner {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 100%;
+        min-height: 34px;
+        border-radius: 6px;
+        background: rgba(255, 255, 255, 0.55);
+        border: 1px dashed rgba(0, 0, 0, 0.15);
+        font-size: 14px;
+        color: #222;
+        backdrop-filter: blur(2px);
+        font-weight: 600;
+        text-align: center;
+        padding: 6px 14px;
+      }
+
+      .legend {
+        position: absolute;
+        z-index: 20;
+        top: 48px;
+        left: 50%;
+        transform: translateX(-50%);
+        width: min(96vw, 1500px);
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 6px 10px;
+        user-select: none;
+      }
+
+      .legend-item {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font-size: 13px;
+        line-height: 1;
+        cursor: pointer;
+        opacity: 1;
+        transition: opacity 0.2s ease;
+      }
+
+      .legend-item.invisible {
+        opacity: 0.35;
+      }
+
+      .legend-color {
+        display: inline-block;
+        width: 19px;
+        height: 11px;
+        border-radius: 3px;
+      }
+
+      .graph {
+        position: absolute;
+        inset: 0;
+      }
+
+      .fullscreen-btn {
+        position: absolute;
+        z-index: 35;
+        right: max(12px, env(safe-area-inset-right));
+        bottom: max(12px, env(safe-area-inset-bottom));
+        height: 36px;
+        min-width: 72px;
+        padding: 0 14px;
+        border: 1px solid rgba(0, 0, 0, 0.18);
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.8);
+        color: #111;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+        backdrop-filter: blur(2px);
+      }
+
+      .fullscreen-btn:active {
+        transform: scale(0.98);
+      }
+
+      body.is-fullscreen .top-header,
+      body.is-fullscreen .legend,
+      body.is-fullscreen .fullscreen-btn {
+        display: none !important;
+      }
+
+      .graph-svg {
+        width: 100%;
+        height: 100%;
+        display: block;
+        touch-action: none;
+      }
+
+      .node-group,
+      .link-group,
+      .node-inner,
+      .node-label,
+      .moving-dot {
+        transition: opacity 0.22s ease;
+      }
+
+      .node-group {
+        cursor: pointer;
+      }
+
+      .node-inner {
+        stroke: rgba(255, 255, 255, 0.55);
+        stroke-width: 0.7;
+      }
+
+      .node-label {
+        font-size: 16px;
+        fill: #171717;
+        paint-order: stroke;
+        stroke: rgba(230, 230, 232, 0.6);
+        stroke-width: 2px;
+        pointer-events: none;
+      }
+
+      .link-line {
+        stroke-width: 1.1;
+      }
+
+      .link-group {
+        opacity: 1;
+      }
+
+      .graph-root.hover .node-group:not(.primary):not(.secondary),
+      .graph-root.hover .link-group:not(.primary) {
+        opacity: 0.12;
+      }
+
+      .graph-root.hover .node-group.primary,
+      .graph-root.hover .node-group.secondary,
+      .graph-root.hover .link-group.primary {
+        opacity: 1;
+      }
+
+      .ripple {
+        opacity: 0;
+        pointer-events: none;
+      }
+
+      .ripple.animate {
+        animation: rippleSpread 1s linear infinite;
+      }
+
+      .ripple.animate.delay {
+        animation-delay: 0.5s;
+      }
+
+      @keyframes rippleSpread {
+        0% {
+          opacity: 0.48;
+          transform: scale(1);
+        }
+        100% {
+          opacity: 0;
+          transform: scale(2);
+        }
+      }
+
+      @media (max-width: 900px) {
+        .top-header {
+          top: calc(6px + env(safe-area-inset-top));
+          width: 98vw;
+        }
+
+        .top-banner {
+          min-height: 30px;
+          font-size: 12px;
+          padding: 6px 10px;
+        }
+
+        .legend {
+          top: 52px;
+          width: 98vw;
+          gap: 6px 8px;
+        }
+
+        .legend-item {
+          font-size: 11px;
+        }
+
+        .legend-color {
+          width: 14px;
+          height: 9px;
+        }
+
+        .node-label {
+          font-size: 12px;
+          stroke-width: 1.5px;
+        }
+
+        .fullscreen-btn {
+          height: 34px;
+          min-width: 66px;
+          font-size: 12px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="page">
+      <div class="top-header">
+        <div class="top-banner">
+          欢迎！点击查看「AI左右未来」公众号：每日更新 AI 前沿趋势、实战教程与精选工具，帮你抢先抓住下一波机会。
+        </div>
+      </div>
+      <div class="legend" id="legend"></div>
+      <div class="graph" id="graphContainer"></div>
+      <button class="fullscreen-btn" id="fullscreenBtn" type="button">全屏</button>
+    </div>
+
+    <script src="./knowledge-tree-data.js"></script>
+    <script>
+      (function () {
+        const data = window.KNOWLEDGE_GRAPH_DATA;
+        if (!data || !data.nodes || !data.links || !data.categories) {
+          throw new Error("知识图谱数据缺失：knowledge-tree-data.js 未正确加载。");
+        }
+
+        const state = {
+          nodes: data.nodes.map((node) => ({ ...node })),
+          links: data.links.map((link, id) => ({ ...link, id })),
+          categories: data.categories.map((cat) => ({ ...cat, invisible: false })),
+          nodeById: new Map(),
+          nodeElements: new Map(),
+          linkElements: [],
+          activeRipples: [],
+          activeDots: [],
+          rafId: 0,
+          hoveredId: null,
+          baseScale: 1,
+          baseTx: 0,
+          baseTy: 0,
+          zoom: 1,
+          panX: 0,
+          panY: 0,
+          drag: null,
+          labelFontSize: 16,
+        };
+
+        state.nodes.forEach((node) => state.nodeById.set(node.id, node));
+
+        const legend = document.getElementById("legend");
+        const header = document.querySelector(".top-header");
+        const container = document.getElementById("graphContainer");
+        const fullscreenBtn = document.getElementById("fullscreenBtn");
+
+        const svg = createSvgEl("svg", { class: "graph-svg" });
+        const root = createSvgEl("g", { class: "graph-root" });
+        const linkLayer = createSvgEl("g", { class: "link-layer" });
+        const dotLayer = createSvgEl("g", { class: "dot-layer" });
+        const nodeLayer = createSvgEl("g", { class: "node-layer" });
+
+        root.append(linkLayer, dotLayer, nodeLayer);
+        svg.append(root);
+        container.append(svg);
+
+        applyResponsiveLayout();
+        bindFullscreen();
+        renderLegend();
+        renderGraph();
+        fitGraph();
+        applyTransform();
+        bindPanZoom();
+
+        window.addEventListener("resize", () => {
+          applyResponsiveLayout();
+          syncLabelFontSize();
+          fitGraph();
+          applyTransform();
+          refreshFullscreenButton();
+        });
+
+        function createSvgEl(tag, attrs = {}) {
+          const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+          Object.entries(attrs).forEach(([k, v]) => el.setAttribute(k, v));
+          return el;
+        }
+
+        function getResponsiveLabelSize() {
+          const width = window.innerWidth || document.documentElement.clientWidth || 1200;
+          if (width <= 480) return 10;
+          if (width <= 900) return 12;
+          return 16;
+        }
+
+        function applyResponsiveLayout() {
+          state.labelFontSize = getResponsiveLabelSize();
+        }
+
+        function syncLabelFontSize() {
+          state.nodeElements.forEach((item) => {
+            item.label.setAttribute("font-size", String(state.labelFontSize));
+          });
+        }
+
+        function isFullscreen() {
+          return Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+        }
+
+        function applyFullscreenMode() {
+          document.body.classList.toggle("is-fullscreen", isFullscreen());
+        }
+
+        function requestPageFullscreen(el) {
+          if (el.requestFullscreen) return el.requestFullscreen();
+          if (el.webkitRequestFullscreen) return el.webkitRequestFullscreen();
+          return Promise.reject(new Error("当前浏览器不支持全屏 API"));
+        }
+
+        function exitPageFullscreen() {
+          if (document.exitFullscreen) return document.exitFullscreen();
+          if (document.webkitExitFullscreen) return document.webkitExitFullscreen();
+          return Promise.reject(new Error("当前浏览器不支持退出全屏 API"));
+        }
+
+        function refreshFullscreenButton() {
+          applyFullscreenMode();
+          if (!fullscreenBtn) return;
+          fullscreenBtn.textContent = isFullscreen() ? "退出全屏" : "全屏";
+        }
+
+        function handleFullscreenChange() {
+          refreshFullscreenButton();
+          fitGraph();
+          applyTransform();
+        }
+
+        function bindFullscreen() {
+          if (!fullscreenBtn) return;
+
+          fullscreenBtn.addEventListener("click", async () => {
+            try {
+              if (isFullscreen()) {
+                await exitPageFullscreen();
+              } else {
+                await requestPageFullscreen(document.documentElement);
+              }
+            } catch (err) {
+              console.error(err);
+            } finally {
+              refreshFullscreenButton();
+            }
+          });
+
+          document.addEventListener("fullscreenchange", handleFullscreenChange);
+          document.addEventListener("webkitfullscreenchange", handleFullscreenChange);
+          handleFullscreenChange();
+        }
+
+        function hexToRgba(hex, alpha) {
+          if (!hex || hex[0] !== "#") return hex;
+          const full = hex.length === 4
+            ? `#${hex[1]}${hex[1]}${hex[2]}${hex[2]}${hex[3]}${hex[3]}`
+            : hex;
+          const num = parseInt(full.slice(1), 16);
+          const r = (num >> 16) & 255;
+          const g = (num >> 8) & 255;
+          const b = num & 255;
+          return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+        }
+
+        function isCategoryVisible(category) {
+          return !state.categories[category].invisible;
+        }
+
+        function isNodeVisible(node) {
+          return isCategoryVisible(node.category);
+        }
+
+        function isLinkVisible(link) {
+          const source = state.nodeById.get(link.source);
+          const target = state.nodeById.get(link.target);
+          if (!source || !target) return false;
+          return isNodeVisible(source) && isNodeVisible(target);
+        }
+
+        function renderLegend() {
+          legend.innerHTML = "";
+          state.categories.forEach((cat, idx) => {
+            const item = document.createElement("div");
+            item.className = "legend-item";
+            item.innerHTML = `
+              <span class="legend-color" style="background:${cat.itemStyle.color}"></span>
+              <span>${cat.name}</span>
+            `;
+            item.addEventListener("click", () => {
+              cat.invisible = !cat.invisible;
+              item.classList.toggle("invisible", cat.invisible);
+              refreshVisibility();
+            });
+            legend.append(item);
+          });
+        }
+
+        function renderGraph() {
+          linkLayer.innerHTML = "";
+          dotLayer.innerHTML = "";
+          nodeLayer.innerHTML = "";
+          state.linkElements = [];
+          state.nodeElements.clear();
+
+          state.links.forEach((link) => {
+            if (link.source === link.target) return;
+
+            const source = state.nodeById.get(link.source);
+            const target = state.nodeById.get(link.target);
+            if (!source || !target) return;
+
+            const sourceColor = state.categories[source.category].itemStyle.color;
+            const group = createSvgEl("g", { class: "link-group", "data-link-id": String(link.id) });
+            const line = createSvgEl("line", {
+              class: "link-line",
+              x1: source.x,
+              y1: source.y,
+              x2: target.x,
+              y2: target.y,
+              stroke: hexToRgba(sourceColor, 0.28),
+            });
+            group.append(line);
+            linkLayer.append(group);
+
+            state.linkElements.push({ link, source, target, color: sourceColor, group, line });
+          });
+
+          state.nodes.forEach((node) => {
+            const radius = Math.max(2.8, node.symbolSize / 2);
+            const color = state.categories[node.category].itemStyle.color;
+
+            const group = createSvgEl("g", { class: "node-group", "data-node-id": String(node.id) });
+            const inner = createSvgEl("circle", {
+              class: "node-inner",
+              cx: node.x,
+              cy: node.y,
+              r: radius,
+              fill: color,
+            });
+            const label = createSvgEl("text", {
+              class: "node-label",
+              x: node.x + radius + 8,
+              y: node.y + 4,
+              "font-size": String(state.labelFontSize),
+            });
+            label.textContent = node.name;
+
+            group.append(inner, label);
+            nodeLayer.append(group);
+
+            group.addEventListener("mouseenter", () => onEnter(node.id));
+            group.addEventListener("mouseleave", () => onLeave(node.id));
+            group.addEventListener("click", () => {
+              if (node.url) window.open(node.url, "_blank", "noopener,noreferrer");
+            });
+
+            state.nodeElements.set(node.id, { node, group, inner, label, radius, color });
+          });
+
+          refreshVisibility();
+        }
+
+        function refreshVisibility() {
+          state.nodeElements.forEach(({ node, group }) => {
+            group.style.display = isNodeVisible(node) ? "" : "none";
+          });
+
+          state.linkElements.forEach((item) => {
+            item.group.style.display = isLinkVisible(item.link) ? "" : "none";
+          });
+
+          if (state.hoveredId != null) {
+            const node = state.nodeById.get(state.hoveredId);
+            if (!node || !isNodeVisible(node)) {
+              clearHover();
+            } else {
+              applyHover(state.hoveredId);
+            }
+          }
+        }
+
+        function fitGraph() {
+          const rect = container.getBoundingClientRect();
+          const width = Math.max(1, rect.width);
+          const height = Math.max(1, rect.height);
+          svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+
+          let minX = Infinity;
+          let maxX = -Infinity;
+          let minY = Infinity;
+          let maxY = -Infinity;
+
+          state.nodes.forEach((node) => {
+            const r = Math.max(2.8, node.symbolSize / 2);
+            const textW = node.name.length * state.labelFontSize * 0.62 + 10;
+            minX = Math.min(minX, node.x - r - 4);
+            maxX = Math.max(maxX, node.x + r + textW);
+            minY = Math.min(minY, node.y - r - 4);
+            maxY = Math.max(maxY, node.y + r + 4);
+          });
+
+          const graphW = Math.max(1, maxX - minX);
+          const graphH = Math.max(1, maxY - minY);
+
+          const isMobile = width <= 900;
+          const fullscreenMode = isFullscreen();
+          const padLeft = fullscreenMode ? (isMobile ? 6 : 10) : (isMobile ? 10 : 30);
+          const padRight = fullscreenMode ? (isMobile ? 6 : 10) : (isMobile ? 10 : 20);
+          const headerBottom = header
+            ? header.getBoundingClientRect().bottom - rect.top
+            : 0;
+          const legendBottom = legend
+            ? legend.getBoundingClientRect().bottom - rect.top
+            : 0;
+          const padTop = fullscreenMode
+            ? (isMobile ? 6 : 10)
+            : Math.max(headerBottom, legendBottom) + (isMobile ? 10 : 18);
+          const padBottom = fullscreenMode ? (isMobile ? 6 : 10) : (isMobile ? 14 : 26);
+
+          const usableW = Math.max(1, width - padLeft - padRight);
+          const usableH = Math.max(1, height - padTop - padBottom);
+
+          state.baseScale = Math.min(usableW / graphW, usableH / graphH);
+          state.baseTx = padLeft + (usableW - graphW * state.baseScale) / 2 - minX * state.baseScale;
+          state.baseTy = padTop + (usableH - graphH * state.baseScale) / 2 - minY * state.baseScale;
+
+          state.zoom = 1;
+          state.panX = 0;
+          state.panY = 0;
+        }
+
+        function applyTransform() {
+          const scale = state.baseScale * state.zoom;
+          const tx = state.baseTx + state.panX;
+          const ty = state.baseTy + state.panY;
+          root.setAttribute("transform", `translate(${tx}, ${ty}) scale(${scale})`);
+        }
+
+        function bindPanZoom() {
+          svg.addEventListener(
+            "wheel",
+            (event) => {
+              event.preventDefault();
+
+              const rect = svg.getBoundingClientRect();
+              const px = event.clientX - rect.left;
+              const py = event.clientY - rect.top;
+
+              const oldScale = state.baseScale * state.zoom;
+              const oldTx = state.baseTx + state.panX;
+              const oldTy = state.baseTy + state.panY;
+              const worldX = (px - oldTx) / oldScale;
+              const worldY = (py - oldTy) / oldScale;
+
+              const factor = event.deltaY > 0 ? 0.92 : 1.08;
+              state.zoom = Math.max(0.35, Math.min(6, state.zoom * factor));
+
+              const newScale = state.baseScale * state.zoom;
+              state.panX = px - worldX * newScale - state.baseTx;
+              state.panY = py - worldY * newScale - state.baseTy;
+
+              applyTransform();
+            },
+            { passive: false }
+          );
+
+          svg.addEventListener("pointerdown", (event) => {
+            state.drag = {
+              id: event.pointerId,
+              startX: event.clientX,
+              startY: event.clientY,
+              panX: state.panX,
+              panY: state.panY,
+            };
+            svg.setPointerCapture(event.pointerId);
+          });
+
+          svg.addEventListener("pointermove", (event) => {
+            if (!state.drag || state.drag.id !== event.pointerId) return;
+            state.panX = state.drag.panX + (event.clientX - state.drag.startX);
+            state.panY = state.drag.panY + (event.clientY - state.drag.startY);
+            applyTransform();
+          });
+
+          const clearDrag = (event) => {
+            if (!state.drag || state.drag.id !== event.pointerId) return;
+            state.drag = null;
+            svg.releasePointerCapture(event.pointerId);
+          };
+
+          svg.addEventListener("pointerup", clearDrag);
+          svg.addEventListener("pointercancel", clearDrag);
+        }
+
+        function onEnter(nodeId) {
+          const node = state.nodeById.get(nodeId);
+          if (!node || !isNodeVisible(node)) return;
+          applyHover(nodeId);
+        }
+
+        function onLeave(nodeId) {
+          if (state.hoveredId === nodeId) clearHover();
+        }
+
+        function applyHover(nodeId) {
+          clearHoverEffects();
+          state.hoveredId = nodeId;
+          root.classList.add("hover");
+
+          const connectedIds = new Set([nodeId]);
+          const primaryLinks = [];
+
+          state.linkElements.forEach((item) => {
+            const visible = isLinkVisible(item.link);
+            const connected = visible && (item.source.id === nodeId || item.target.id === nodeId);
+            item.group.classList.toggle("primary", connected);
+            if (connected) {
+              connectedIds.add(item.source.id);
+              connectedIds.add(item.target.id);
+              primaryLinks.push(item);
+            }
+          });
+
+          state.nodeElements.forEach((item, id) => {
+            const isPrimary = id === nodeId;
+            const isSecondary = !isPrimary && connectedIds.has(id);
+            item.group.classList.toggle("primary", isPrimary);
+            item.group.classList.toggle("secondary", isSecondary);
+          });
+
+          const nodeRef = state.nodeElements.get(nodeId);
+          if (nodeRef) {
+            addRipple(nodeRef, false);
+            addRipple(nodeRef, true);
+          }
+
+          animateDots(primaryLinks);
+        }
+
+        function clearHover() {
+          state.hoveredId = null;
+          root.classList.remove("hover");
+          clearHoverEffects();
+
+          state.nodeElements.forEach((item) => {
+            item.group.classList.remove("primary", "secondary");
+          });
+
+          state.linkElements.forEach((item) => {
+            item.group.classList.remove("primary");
+          });
+        }
+
+        function addRipple(nodeRef, delayed) {
+          const circle = createSvgEl("circle", {
+            class: `ripple animate${delayed ? " delay" : ""}`,
+            cx: nodeRef.node.x,
+            cy: nodeRef.node.y,
+            r: nodeRef.radius * 1.1,
+            fill: nodeRef.color,
+          });
+          nodeRef.group.append(circle);
+          state.activeRipples.push(circle);
+        }
+
+        function clearHoverEffects() {
+          state.activeRipples.forEach((el) => el.remove());
+          state.activeRipples = [];
+          clearDots();
+        }
+
+        function animateDots(links) {
+          clearDots();
+
+          links.forEach((item) => {
+            const dot = createSvgEl("circle", {
+              class: "moving-dot",
+              r: 3,
+              fill: item.color,
+            });
+            dotLayer.append(dot);
+
+            state.activeDots.push({
+              dot,
+              x1: item.source.x,
+              y1: item.source.y,
+              x2: item.target.x,
+              y2: item.target.y,
+              offset: Math.random(),
+            });
+          });
+
+          if (state.activeDots.length > 0 && !state.rafId) {
+            state.rafId = requestAnimationFrame(tickDots);
+          }
+        }
+
+        function clearDots() {
+          if (state.rafId) {
+            cancelAnimationFrame(state.rafId);
+            state.rafId = 0;
+          }
+          state.activeDots.forEach(({ dot }) => dot.remove());
+          state.activeDots = [];
+        }
+
+        function tickDots(timestamp) {
+          const t = timestamp * 0.00065;
+          state.activeDots.forEach((item) => {
+            const p = (t + item.offset) % 1;
+            const x = item.x1 + (item.x2 - item.x1) * p;
+            const y = item.y1 + (item.y2 - item.y1) * p;
+            item.dot.setAttribute("cx", x);
+            item.dot.setAttribute("cy", y);
+          });
+
+          if (state.activeDots.length > 0) {
+            state.rafId = requestAnimationFrame(tickDots);
+          } else {
+            state.rafId = 0;
+          }
+        }
+      })();
+    </script>
+  </body>
+</html>

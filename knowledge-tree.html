@@ -122,9 +122,13 @@
       }
 
       body.is-fullscreen .top-header,
-      body.is-fullscreen .legend,
-      body.is-fullscreen .fullscreen-btn {
+      body.is-fullscreen .legend {
         display: none !important;
+      }
+
+      body.is-fullscreen .fullscreen-btn {
+        background: rgba(255, 255, 255, 0.68);
+        border-color: rgba(0, 0, 0, 0.12);
       }
 
       .graph-svg {
@@ -166,6 +170,14 @@
 
       .link-group {
         opacity: 1;
+      }
+
+      .node-group.depth-2 .node-inner {
+        opacity: 0.78;
+      }
+
+      .node-group.depth-2 .node-label {
+        opacity: 0.62;
       }
 
       .graph-root.hover .node-group:not(.primary):not(.secondary),
@@ -263,9 +275,12 @@
           throw new Error("知识图谱数据缺失：knowledge-tree-data.js 未正确加载。");
         }
 
+        const layoutData = buildThreeTierLayout(data, 0, 2);
+
         const state = {
-          nodes: data.nodes.map((node) => ({ ...node })),
-          links: data.links.map((link, id) => ({ ...link, id })),
+          nodes: layoutData.nodes,
+          links: layoutData.links,
+          depthById: layoutData.depthById,
           categories: data.categories.map((cat) => ({ ...cat, invisible: false })),
           nodeById: new Map(),
           nodeElements: new Map(),
@@ -274,12 +289,19 @@
           activeDots: [],
           rafId: 0,
           hoveredId: null,
+          lockedId: null,
+          coreNodeId: null,
+          maxBaseRadius: 0,
+          touchPoints: new Map(),
+          gesture: null,
+          suppressClickUntil: 0,
           baseScale: 1,
           baseTx: 0,
           baseTy: 0,
           zoom: 1,
           panX: 0,
           panY: 0,
+          panAnimRaf: 0,
           drag: null,
           labelFontSize: 16,
         };
@@ -325,8 +347,8 @@
 
         function getResponsiveLabelSize() {
           const width = window.innerWidth || document.documentElement.clientWidth || 1200;
-          if (width <= 480) return 10;
-          if (width <= 900) return 12;
+          if (width <= 480) return 8;
+          if (width <= 900) return 10;
           return 16;
         }
 
@@ -336,8 +358,13 @@
 
         function syncLabelFontSize() {
           state.nodeElements.forEach((item) => {
-            item.label.setAttribute("font-size", String(state.labelFontSize));
+            const depth = state.depthById.get(item.node.id) ?? 2;
+            item.label.setAttribute(
+              "font-size",
+              String(Math.max(9, state.labelFontSize - (depth >= 2 ? 2 : 0)))
+            );
           });
+          applyCoreNodeVisual();
         }
 
         function isFullscreen() {
@@ -406,6 +433,244 @@
           return `rgba(${r}, ${g}, ${b}, ${alpha})`;
         }
 
+        function buildThreeTierLayout(graph, rootId, maxDepth) {
+          const rawNodeById = new Map(graph.nodes.map((n) => [n.id, n]));
+          const adjacency = new Map();
+
+          graph.nodes.forEach((n) => adjacency.set(n.id, new Set()));
+          graph.links.forEach((l) => {
+            if (l.source === l.target) return;
+            if (!adjacency.has(l.source) || !adjacency.has(l.target)) return;
+            adjacency.get(l.source).add(l.target);
+            adjacency.get(l.target).add(l.source);
+          });
+
+          const depthById = new Map([[rootId, 0]]);
+          const parentById = new Map([[rootId, null]]);
+          const queue = [rootId];
+
+          while (queue.length > 0) {
+            const current = queue.shift();
+            const depth = depthById.get(current);
+            if (depth >= maxDepth) continue;
+
+            const neighbors = Array.from(adjacency.get(current) || []);
+            neighbors.sort((a, b) => {
+              const na = rawNodeById.get(a);
+              const nb = rawNodeById.get(b);
+              const va = na ? na.symbolSize || 0 : 0;
+              const vb = nb ? nb.symbolSize || 0 : 0;
+              if (vb !== va) return vb - va;
+              return a - b;
+            });
+
+            neighbors.forEach((nextId) => {
+              if (depthById.has(nextId)) return;
+              depthById.set(nextId, depth + 1);
+              parentById.set(nextId, current);
+              queue.push(nextId);
+            });
+          }
+
+          const childrenById = new Map();
+          parentById.forEach((parentId, nodeId) => {
+            if (parentId == null) return;
+            if (!childrenById.has(parentId)) childrenById.set(parentId, []);
+            childrenById.get(parentId).push(nodeId);
+          });
+
+          const level1 = (childrenById.get(rootId) || []).slice();
+          const level2 = [];
+          level1.forEach((id) => {
+            (childrenById.get(id) || []).forEach((childId) => level2.push(childId));
+          });
+
+          level1.sort((a, b) => {
+            const na = rawNodeById.get(a);
+            const nb = rawNodeById.get(b);
+            return (nb?.symbolSize || 0) - (na?.symbolSize || 0);
+          });
+
+          const positionById = new Map();
+          const velocityById = new Map();
+          const anchorById = new Map();
+
+          const allIds = Array.from(depthById.keys());
+          allIds.forEach((id) => velocityById.set(id, { x: 0, y: 0 }));
+          positionById.set(rootId, { x: 0, y: 0 });
+
+          const level1Radius = 255;
+          const level1Count = Math.max(1, level1.length);
+          level1.forEach((nodeId, idx) => {
+            const angle = -Math.PI / 2 + (idx * Math.PI * 2) / level1Count;
+            positionById.set(nodeId, {
+              x: Math.cos(angle) * level1Radius,
+              y: Math.sin(angle) * level1Radius,
+            });
+            anchorById.set(nodeId, {
+              x: Math.cos(angle) * level1Radius,
+              y: Math.sin(angle) * level1Radius,
+            });
+          });
+
+          function pseudoNoise(seed) {
+            const x = Math.sin(seed * 12.9898) * 43758.5453;
+            return x - Math.floor(x);
+          }
+
+          level1.forEach((parentId) => {
+            const children = (childrenById.get(parentId) || []).slice();
+            children.sort((a, b) => {
+              const na = rawNodeById.get(a);
+              const nb = rawNodeById.get(b);
+              return (nb?.symbolSize || 0) - (na?.symbolSize || 0);
+            });
+
+            const parentPos = positionById.get(parentId) || { x: 0, y: 0 };
+            const count = Math.max(1, children.length);
+            const parentAngle = Math.atan2(parentPos.y, parentPos.x);
+            const span = Math.min(1.35, 0.45 + count * 0.12);
+            const baseRadius = 155;
+
+            children.forEach((childId, idx) => {
+              const t = count === 1 ? 0 : idx / (count - 1);
+              const angle = parentAngle - span / 2 + span * t;
+              const noise = pseudoNoise(childId + idx * 17);
+              const radius = baseRadius + (noise - 0.5) * 34;
+              const ax = parentPos.x + Math.cos(angle) * radius;
+              const ay = parentPos.y + Math.sin(angle) * radius;
+              anchorById.set(childId, { x: ax, y: ay });
+              positionById.set(childId, { x: ax, y: ay });
+            });
+          });
+
+          const linksForSim = [];
+          parentById.forEach((parentId, childId) => {
+            if (parentId == null) return;
+            linksForSim.push([parentId, childId]);
+          });
+
+          const movableIds = allIds.filter((id) => id !== rootId);
+          for (let step = 0; step < 260; step += 1) {
+            movableIds.forEach((id) => {
+              const pos = positionById.get(id);
+              const vel = velocityById.get(id);
+              const depth = depthById.get(id) ?? 2;
+              if (!pos || !vel) return;
+
+              let fx = 0;
+              let fy = 0;
+
+              const centerPull = depth === 1 ? 0.0035 : 0.0052;
+              fx += -pos.x * centerPull;
+              fy += -pos.y * centerPull;
+
+              const anchor = anchorById.get(id);
+              if (anchor) {
+                const k = depth === 1 ? 0.018 : 0.028;
+                fx += (anchor.x - pos.x) * k;
+                fy += (anchor.y - pos.y) * k;
+              }
+
+              const parentId = parentById.get(id);
+              if (parentId != null) {
+                const p = positionById.get(parentId);
+                if (p) {
+                  const dx = pos.x - p.x;
+                  const dy = pos.y - p.y;
+                  const dist = Math.max(1, Math.hypot(dx, dy));
+                  const ideal = depth === 1 ? 225 : 140;
+                  const delta = dist - ideal;
+                  const spring = depth === 1 ? 0.014 : 0.02;
+                  fx += -(dx / dist) * delta * spring;
+                  fy += -(dy / dist) * delta * spring;
+                }
+              }
+
+              allIds.forEach((otherId) => {
+                if (otherId === id) return;
+                const other = positionById.get(otherId);
+                if (!other) return;
+                const dx = pos.x - other.x;
+                const dy = pos.y - other.y;
+                const dist2 = dx * dx + dy * dy + 0.01;
+                const dist = Math.sqrt(dist2);
+                const charge = depth === 2 && (depthById.get(otherId) ?? 2) === 2 ? 16500 : 11000;
+                fx += (dx / dist) * (charge / dist2);
+                fy += (dy / dist) * (charge / dist2);
+
+                const minDist = 18
+                  + (rawNodeById.get(id)?.symbolSize || 6) * 0.35
+                  + (rawNodeById.get(otherId)?.symbolSize || 6) * 0.35;
+                if (dist < minDist) {
+                  const push = (minDist - dist) * 0.26;
+                  fx += (dx / dist) * push;
+                  fy += (dy / dist) * push;
+                }
+              });
+
+              vel.x = (vel.x + fx * 0.1) * 0.86;
+              vel.y = (vel.y + fy * 0.1) * 0.86;
+            });
+
+            movableIds.forEach((id) => {
+              const pos = positionById.get(id);
+              const vel = velocityById.get(id);
+              const depth = depthById.get(id) ?? 2;
+              if (!pos || !vel) return;
+              pos.x += vel.x;
+              pos.y += vel.y;
+
+              const r = Math.hypot(pos.x, pos.y);
+              const maxR = depth === 1 ? 360 : 570;
+              if (r > maxR) {
+                const ratio = maxR / r;
+                pos.x *= ratio;
+                pos.y *= ratio;
+              }
+            });
+          }
+
+          // Compact distant outliers so more content fits in one screen.
+          let maxRadius = 1;
+          allIds.forEach((id) => {
+            const p = positionById.get(id);
+            if (!p) return;
+            maxRadius = Math.max(maxRadius, Math.hypot(p.x, p.y));
+          });
+          const compactTarget = 520;
+          const compactScale = Math.min(1, compactTarget / maxRadius);
+          if (compactScale < 1) {
+            allIds.forEach((id) => {
+              if (id === rootId) return;
+              const p = positionById.get(id);
+              if (!p) return;
+              p.x *= compactScale;
+              p.y *= compactScale;
+            });
+          }
+
+          const nodes = [];
+          depthById.forEach((depth, id) => {
+            const raw = rawNodeById.get(id);
+            const pos = positionById.get(id);
+            if (!raw || !pos) return;
+            const node = { ...raw, x: pos.x, y: pos.y };
+            if (depth === 0) node.symbolSize = Math.max(26, node.symbolSize || 0);
+            if (depth === 1) node.symbolSize = Math.max(18, Math.round((node.symbolSize || 0) * 0.78));
+            if (depth === 2) node.symbolSize = Math.max(6, Math.round((node.symbolSize || 0) * 0.62));
+            nodes.push(node);
+          });
+
+          const links = linksForSim.map(([parentId, childId], idx) => ({
+            source: childId,
+            target: parentId,
+            id: idx,
+          }));
+
+          return { nodes, links, depthById };
+        }
+
         function isCategoryVisible(category) {
           return !state.categories[category].invisible;
         }
@@ -419,6 +684,13 @@
           const target = state.nodeById.get(link.target);
           if (!source || !target) return false;
           return isNodeVisible(source) && isNodeVisible(target);
+        }
+
+        function applyBaseLinkStyle(item) {
+          const alpha = item.depth >= 2 ? 0.12 : 0.24;
+          const width = item.depth >= 2 ? 0.9 : 1.25;
+          item.line.setAttribute("stroke", hexToRgba(item.color, alpha));
+          item.line.setAttribute("stroke-width", String(width));
         }
 
         function renderLegend() {
@@ -445,6 +717,7 @@
           nodeLayer.innerHTML = "";
           state.linkElements = [];
           state.nodeElements.clear();
+          state.maxBaseRadius = 0;
 
           state.links.forEach((link) => {
             if (link.source === link.target) return;
@@ -453,27 +726,42 @@
             const target = state.nodeById.get(link.target);
             if (!source || !target) return;
 
+            const sourceDepth = state.depthById.get(source.id) ?? 2;
+            const targetDepth = state.depthById.get(target.id) ?? 2;
+            const depth = Math.max(sourceDepth, targetDepth);
             const sourceColor = state.categories[source.category].itemStyle.color;
-            const group = createSvgEl("g", { class: "link-group", "data-link-id": String(link.id) });
+            const group = createSvgEl("g", {
+              class: `link-group depth-${depth}`,
+              "data-link-id": String(link.id),
+            });
             const line = createSvgEl("line", {
               class: "link-line",
               x1: source.x,
               y1: source.y,
               x2: target.x,
               y2: target.y,
-              stroke: hexToRgba(sourceColor, 0.28),
+              stroke: hexToRgba(sourceColor, 0.2),
+              "stroke-width": "1",
             });
             group.append(line);
             linkLayer.append(group);
 
-            state.linkElements.push({ link, source, target, color: sourceColor, group, line });
+            const item = { link, source, target, depth, color: sourceColor, group, line };
+            applyBaseLinkStyle(item);
+            state.linkElements.push(item);
           });
 
           state.nodes.forEach((node) => {
-            const radius = Math.max(2.8, node.symbolSize / 2);
+            const depth = state.depthById.get(node.id) ?? 2;
+            const sizeFactor = depth >= 2 ? 0.9 : depth === 1 ? 1 : 1.08;
+            const radius = Math.max(2.8, (node.symbolSize / 2) * sizeFactor);
+            state.maxBaseRadius = Math.max(state.maxBaseRadius, radius);
             const color = state.categories[node.category].itemStyle.color;
 
-            const group = createSvgEl("g", { class: "node-group", "data-node-id": String(node.id) });
+            const group = createSvgEl("g", {
+              class: `node-group depth-${depth}`,
+              "data-node-id": String(node.id),
+            });
             const inner = createSvgEl("circle", {
               class: "node-inner",
               cx: node.x,
@@ -485,7 +773,7 @@
               class: "node-label",
               x: node.x + radius + 8,
               y: node.y + 4,
-              "font-size": String(state.labelFontSize),
+              "font-size": String(Math.max(9, state.labelFontSize - (depth >= 2 ? 2 : 0))),
             });
             label.textContent = node.name;
 
@@ -494,13 +782,12 @@
 
             group.addEventListener("mouseenter", () => onEnter(node.id));
             group.addEventListener("mouseleave", () => onLeave(node.id));
-            group.addEventListener("click", () => {
-              if (node.url) window.open(node.url, "_blank", "noopener,noreferrer");
-            });
+            group.addEventListener("click", () => onNodeClick(node.id));
 
-            state.nodeElements.set(node.id, { node, group, inner, label, radius, color });
+            state.nodeElements.set(node.id, { node, group, inner, label, radius, baseX: node.x, color });
           });
 
+          applyCoreNodeVisual();
           refreshVisibility();
         }
 
@@ -513,12 +800,15 @@
             item.group.style.display = isLinkVisible(item.link) ? "" : "none";
           });
 
-          if (state.hoveredId != null) {
-            const node = state.nodeById.get(state.hoveredId);
+          const activeId = state.lockedId != null ? state.lockedId : state.hoveredId;
+          if (activeId != null) {
+            const node = state.nodeById.get(activeId);
             if (!node || !isNodeVisible(node)) {
+              state.lockedId = null;
+              state.coreNodeId = null;
               clearHover();
             } else {
-              applyHover(state.hoveredId);
+              applyHover(activeId);
             }
           }
         }
@@ -535,21 +825,21 @@
           let maxY = -Infinity;
 
           state.nodes.forEach((node) => {
-            const r = Math.max(2.8, node.symbolSize / 2);
-            const textW = node.name.length * state.labelFontSize * 0.62 + 10;
+            const depth = state.depthById.get(node.id) ?? 2;
+            const sizeFactor = depth >= 2 ? 0.9 : depth === 1 ? 1 : 1.08;
+            const r = Math.max(2.8, (node.symbolSize / 2) * sizeFactor);
+            const textSize = Math.max(9, state.labelFontSize - (depth >= 2 ? 2 : 0));
+            const textW = node.name.length * textSize * 0.62 + 10;
             minX = Math.min(minX, node.x - r - 4);
             maxX = Math.max(maxX, node.x + r + textW);
             minY = Math.min(minY, node.y - r - 4);
             maxY = Math.max(maxY, node.y + r + 4);
           });
 
-          const graphW = Math.max(1, maxX - minX);
-          const graphH = Math.max(1, maxY - minY);
-
           const isMobile = width <= 900;
           const fullscreenMode = isFullscreen();
-          const padLeft = fullscreenMode ? (isMobile ? 6 : 10) : (isMobile ? 10 : 30);
-          const padRight = fullscreenMode ? (isMobile ? 6 : 10) : (isMobile ? 10 : 20);
+          const padLeft = fullscreenMode ? (isMobile ? 0 : 2) : (isMobile ? 10 : 30);
+          const padRight = fullscreenMode ? (isMobile ? 0 : 2) : (isMobile ? 10 : 20);
           const headerBottom = header
             ? header.getBoundingClientRect().bottom - rect.top
             : 0;
@@ -557,14 +847,25 @@
             ? legend.getBoundingClientRect().bottom - rect.top
             : 0;
           const padTop = fullscreenMode
-            ? (isMobile ? 6 : 10)
+            ? (isMobile ? 0 : 2)
             : Math.max(headerBottom, legendBottom) + (isMobile ? 10 : 18);
-          const padBottom = fullscreenMode ? (isMobile ? 6 : 10) : (isMobile ? 14 : 26);
+          const padBottom = fullscreenMode ? (isMobile ? 0 : 2) : (isMobile ? 14 : 26);
 
           const usableW = Math.max(1, width - padLeft - padRight);
           const usableH = Math.max(1, height - padTop - padBottom);
 
-          state.baseScale = Math.min(usableW / graphW, usableH / graphH);
+          const graphW = Math.max(1, maxX - minX);
+          const graphH = Math.max(1, maxY - minY);
+
+          const fitScale = Math.min(usableW / graphW, usableH / graphH);
+
+          if (fullscreenMode) {
+            state.baseScale = fitScale * (isMobile ? 1.02 : 1.01);
+          } else if (isMobile) {
+            state.baseScale = fitScale * 1.06;
+          } else {
+            state.baseScale = fitScale;
+          }
           state.baseTx = padLeft + (usableW - graphW * state.baseScale) / 2 - minX * state.baseScale;
           state.baseTy = padTop + (usableH - graphH * state.baseScale) / 2 - minY * state.baseScale;
 
@@ -581,6 +882,10 @@
         }
 
         function bindPanZoom() {
+          const clampZoom = (value) => Math.max(0.35, Math.min(6, value));
+          const pointDistance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+          const pointMid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+
           svg.addEventListener(
             "wheel",
             (event) => {
@@ -597,7 +902,7 @@
               const worldY = (py - oldTy) / oldScale;
 
               const factor = event.deltaY > 0 ? 0.92 : 1.08;
-              state.zoom = Math.max(0.35, Math.min(6, state.zoom * factor));
+              state.zoom = clampZoom(state.zoom * factor);
 
               const newScale = state.baseScale * state.zoom;
               state.panX = px - worldX * newScale - state.baseTx;
@@ -609,27 +914,110 @@
           );
 
           svg.addEventListener("pointerdown", (event) => {
+            const isTouch = event.pointerType === "touch";
+            if (isTouch) {
+              state.touchPoints.set(event.pointerId, { x: event.clientX, y: event.clientY });
+            }
+
             state.drag = {
               id: event.pointerId,
               startX: event.clientX,
               startY: event.clientY,
               panX: state.panX,
               panY: state.panY,
+              moved: false,
+              pointerType: event.pointerType,
             };
+
+            if (isTouch && state.touchPoints.size >= 2) {
+              const points = Array.from(state.touchPoints.values()).slice(0, 2);
+              const mid = pointMid(points[0], points[1]);
+              const dist = Math.max(1, pointDistance(points[0], points[1]));
+              state.gesture = {
+                startDist: dist,
+                startZoom: state.zoom,
+                startPanX: state.panX,
+                startPanY: state.panY,
+                startMidX: mid.x,
+                startMidY: mid.y,
+              };
+            } else if (!isTouch) {
+              state.gesture = null;
+            }
+
             svg.setPointerCapture(event.pointerId);
           });
 
           svg.addEventListener("pointermove", (event) => {
+            const isTouch = event.pointerType === "touch";
+            if (isTouch && state.touchPoints.has(event.pointerId)) {
+              state.touchPoints.set(event.pointerId, { x: event.clientX, y: event.clientY });
+            }
+
+            if (isTouch && state.gesture && state.touchPoints.size >= 2) {
+              const points = Array.from(state.touchPoints.values()).slice(0, 2);
+              const mid = pointMid(points[0], points[1]);
+              const dist = Math.max(1, pointDistance(points[0], points[1]));
+
+              const oldScale = state.baseScale * state.zoom;
+              const oldTx = state.baseTx + state.panX;
+              const oldTy = state.baseTy + state.panY;
+              const worldX = (mid.x - oldTx) / oldScale;
+              const worldY = (mid.y - oldTy) / oldScale;
+
+              state.zoom = clampZoom(state.gesture.startZoom * (dist / state.gesture.startDist));
+
+              const newScale = state.baseScale * state.zoom;
+              state.panX = mid.x - worldX * newScale - state.baseTx;
+              state.panY = mid.y - worldY * newScale - state.baseTy;
+              applyTransform();
+              return;
+            }
+
             if (!state.drag || state.drag.id !== event.pointerId) return;
-            state.panX = state.drag.panX + (event.clientX - state.drag.startX);
-            state.panY = state.drag.panY + (event.clientY - state.drag.startY);
+            const dx = event.clientX - state.drag.startX;
+            const dy = event.clientY - state.drag.startY;
+            state.panX = state.drag.panX + dx;
+            state.panY = state.drag.panY + dy;
+            if (!state.drag.moved && (Math.abs(dx) > 4 || Math.abs(dy) > 4)) {
+              state.drag.moved = true;
+            }
             applyTransform();
           });
 
           const clearDrag = (event) => {
-            if (!state.drag || state.drag.id !== event.pointerId) return;
-            state.drag = null;
-            svg.releasePointerCapture(event.pointerId);
+            const isTouch = event.pointerType === "touch";
+            if (isTouch) {
+              state.touchPoints.delete(event.pointerId);
+            }
+
+            if (state.drag && state.drag.id === event.pointerId) {
+              if (state.drag.moved) {
+                state.suppressClickUntil = Date.now() + 260;
+              }
+              state.drag = null;
+            }
+
+            if (isTouch && state.touchPoints.size < 2) {
+              state.gesture = null;
+            }
+
+            if (isTouch && state.touchPoints.size === 1) {
+              const [remainingId, point] = Array.from(state.touchPoints.entries())[0];
+              state.drag = {
+                id: remainingId,
+                startX: point.x,
+                startY: point.y,
+                panX: state.panX,
+                panY: state.panY,
+                moved: false,
+                pointerType: "touch",
+              };
+            }
+
+            if (svg.hasPointerCapture(event.pointerId)) {
+              svg.releasePointerCapture(event.pointerId);
+            }
           };
 
           svg.addEventListener("pointerup", clearDrag);
@@ -637,13 +1025,79 @@
         }
 
         function onEnter(nodeId) {
+          if (state.lockedId != null) return;
           const node = state.nodeById.get(nodeId);
           if (!node || !isNodeVisible(node)) return;
           applyHover(nodeId);
         }
 
         function onLeave(nodeId) {
+          if (state.lockedId != null) return;
           if (state.hoveredId === nodeId) clearHover();
+        }
+
+        function onNodeClick(nodeId) {
+          if (Date.now() < state.suppressClickUntil) return;
+          const node = state.nodeById.get(nodeId);
+          if (!node || !isNodeVisible(node)) return;
+          if (state.lockedId === nodeId) {
+            state.lockedId = null;
+            state.coreNodeId = null;
+            clearHover();
+            return;
+          }
+          state.lockedId = nodeId;
+          state.coreNodeId = nodeId;
+          applyCoreNodeVisual();
+          centerNodeInView(nodeId);
+          applyHover(nodeId);
+        }
+
+        function applyCoreNodeVisual() {
+          const coreRadius = Math.max(state.maxBaseRadius * 1.2, 24);
+          state.nodeElements.forEach((item, id) => {
+            const isCore = state.coreNodeId != null && id === state.coreNodeId;
+            const radius = isCore ? coreRadius : item.radius;
+            item.inner.setAttribute("r", String(radius));
+            item.label.setAttribute("x", String(item.baseX + radius + 8));
+          });
+        }
+
+        function centerNodeInView(nodeId) {
+          const node = state.nodeById.get(nodeId);
+          if (!node) return;
+
+          if (state.panAnimRaf) {
+            cancelAnimationFrame(state.panAnimRaf);
+            state.panAnimRaf = 0;
+          }
+
+          const rect = svg.getBoundingClientRect();
+          const targetX = rect.width / 2;
+          const targetY = rect.height / 2;
+          const scale = state.baseScale * state.zoom;
+
+          const nextPanX = targetX - node.x * scale - state.baseTx;
+          const nextPanY = targetY - node.y * scale - state.baseTy;
+          const startPanX = state.panX;
+          const startPanY = state.panY;
+          const duration = 260;
+          const startTime = performance.now();
+
+          const tick = (now) => {
+            const t = Math.min(1, (now - startTime) / duration);
+            const eased = 1 - Math.pow(1 - t, 3);
+            state.panX = startPanX + (nextPanX - startPanX) * eased;
+            state.panY = startPanY + (nextPanY - startPanY) * eased;
+            applyTransform();
+            if (t < 1) {
+              state.panAnimRaf = requestAnimationFrame(tick);
+            } else {
+              state.panAnimRaf = 0;
+            }
+          };
+
+          state.panAnimRaf = requestAnimationFrame(tick);
         }
 
         function applyHover(nodeId) {
@@ -659,9 +1113,13 @@
             const connected = visible && (item.source.id === nodeId || item.target.id === nodeId);
             item.group.classList.toggle("primary", connected);
             if (connected) {
+              item.line.setAttribute("stroke", hexToRgba(item.color, 0.72));
+              item.line.setAttribute("stroke-width", item.depth >= 2 ? "1.8" : "2.4");
               connectedIds.add(item.source.id);
               connectedIds.add(item.target.id);
               primaryLinks.push(item);
+            } else {
+              applyBaseLinkStyle(item);
             }
           });
 
@@ -685,6 +1143,7 @@
           state.hoveredId = null;
           root.classList.remove("hover");
           clearHoverEffects();
+          applyCoreNodeVisual();
 
           state.nodeElements.forEach((item) => {
             item.group.classList.remove("primary", "secondary");
@@ -692,6 +1151,7 @@
 
           state.linkElements.forEach((item) => {
             item.group.classList.remove("primary");
+            applyBaseLinkStyle(item);
           });
         }
 

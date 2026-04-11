@@ -117,6 +117,41 @@
         backdrop-filter: blur(2px);
       }
 
+      .export-tools {
+        position: absolute;
+        z-index: 35;
+        left: max(12px, env(safe-area-inset-left));
+        bottom: max(12px, env(safe-area-inset-bottom));
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 6px;
+        border: 1px solid rgba(0, 0, 0, 0.14);
+        border-radius: 8px;
+        background: rgba(255, 255, 255, 0.82);
+        backdrop-filter: blur(2px);
+      }
+
+      .export-select,
+      .export-btn {
+        height: 30px;
+        border: 1px solid rgba(0, 0, 0, 0.18);
+        border-radius: 6px;
+        background: #fff;
+        color: #111;
+        font-size: 12px;
+        padding: 0 8px;
+      }
+
+      .export-btn {
+        cursor: pointer;
+        font-weight: 600;
+      }
+
+      .export-btn:active {
+        transform: scale(0.98);
+      }
+
       .fullscreen-btn:active {
         transform: scale(0.98);
       }
@@ -252,6 +287,26 @@
           min-width: 66px;
           font-size: 12px;
         }
+
+        .export-tools {
+          left: max(8px, env(safe-area-inset-left));
+          right: calc(78px + max(10px, env(safe-area-inset-right)));
+          bottom: max(10px, env(safe-area-inset-bottom));
+          gap: 4px;
+          padding: 5px;
+        }
+
+        .export-select,
+        .export-btn {
+          height: 28px;
+          font-size: 11px;
+          padding: 0 6px;
+        }
+
+        .export-select {
+          min-width: 116px;
+          max-width: 36vw;
+        }
       }
     </style>
   </head>
@@ -264,10 +319,19 @@
       </div>
       <div class="legend" id="legend"></div>
       <div class="graph" id="graphContainer"></div>
+      <div class="export-tools">
+        <select class="export-select" id="exportScope">
+          <option value="selected">导出当前节点子树</option>
+          <option value="all">导出全部图谱</option>
+        </select>
+        <button class="export-btn" id="exportImageBtn" type="button">导出图片</button>
+        <button class="export-btn" id="exportPdfBtn" type="button">导出PDF</button>
+      </div>
       <button class="fullscreen-btn" id="fullscreenBtn" type="button">全屏</button>
     </div>
 
     <script src="./knowledge-tree-data.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
     <script>
       (function () {
         const data = window.KNOWLEDGE_GRAPH_DATA;
@@ -312,6 +376,9 @@
         const header = document.querySelector(".top-header");
         const container = document.getElementById("graphContainer");
         const fullscreenBtn = document.getElementById("fullscreenBtn");
+        const exportScope = document.getElementById("exportScope");
+        const exportImageBtn = document.getElementById("exportImageBtn");
+        const exportPdfBtn = document.getElementById("exportPdfBtn");
 
         const svg = createSvgEl("svg", { class: "graph-svg" });
         const root = createSvgEl("g", { class: "graph-root" });
@@ -330,6 +397,7 @@
         fitGraph();
         applyTransform();
         bindPanZoom();
+        bindExportTools();
 
         window.addEventListener("resize", () => {
           applyResponsiveLayout();
@@ -419,6 +487,264 @@
           document.addEventListener("fullscreenchange", handleFullscreenChange);
           document.addEventListener("webkitfullscreenchange", handleFullscreenChange);
           handleFullscreenChange();
+        }
+
+        function bindExportTools() {
+          if (!exportImageBtn || !exportPdfBtn || !exportScope) return;
+
+          exportImageBtn.addEventListener("click", async () => {
+            try {
+              const dataUrl = buildExportImage(exportScope.value);
+              await triggerDownload(dataUrl, `knowledge-tree-${exportScope.value}.png`);
+            } catch (err) {
+              console.error(err);
+              alert("导出图片失败，请稍后重试。");
+            }
+          });
+
+          exportPdfBtn.addEventListener("click", () => {
+            try {
+              const dataUrl = buildExportImage(exportScope.value);
+              if (!window.jspdf || !window.jspdf.jsPDF) {
+                alert("PDF 库未加载，请稍后再试。");
+                return;
+              }
+              const pdf = new window.jspdf.jsPDF({
+                orientation: "landscape",
+                unit: "pt",
+                format: [1400, 900],
+              });
+              pdf.addImage(dataUrl, "PNG", 0, 0, 1400, 900, undefined, "FAST");
+              pdf.save(`knowledge-tree-${exportScope.value}.pdf`);
+            } catch (err) {
+              console.error(err);
+              alert("导出 PDF 失败，请稍后重试。");
+            }
+          });
+        }
+
+        function buildExportSelection(scope) {
+          if (scope === "all") {
+            const nodeIds = new Set(
+              state.nodes.filter((node) => isNodeVisible(node)).map((node) => node.id)
+            );
+            const links = state.links.filter(
+              (link) =>
+                nodeIds.has(link.source) &&
+                nodeIds.has(link.target) &&
+                isLinkVisible(link)
+            );
+            return { nodeIds, links, centerId: state.lockedId ?? state.coreNodeId ?? 0 };
+          }
+
+          const centerId = state.lockedId ?? state.coreNodeId ?? 0;
+          const childrenById = new Map();
+          state.links.forEach((link) => {
+            if (!childrenById.has(link.target)) childrenById.set(link.target, []);
+            childrenById.get(link.target).push(link.source);
+          });
+
+          const nodeIds = new Set();
+          const queue = [centerId];
+          while (queue.length > 0) {
+            const current = queue.shift();
+            if (nodeIds.has(current)) continue;
+            const node = state.nodeById.get(current);
+            if (!node || !isNodeVisible(node)) continue;
+            nodeIds.add(current);
+            const children = childrenById.get(current) || [];
+            children.forEach((childId) => {
+              if (!nodeIds.has(childId)) queue.push(childId);
+            });
+          }
+
+          const links = state.links.filter(
+            (link) =>
+              nodeIds.has(link.source) &&
+              nodeIds.has(link.target) &&
+              isLinkVisible(link)
+          );
+          return { nodeIds, links, centerId };
+        }
+
+        function nodeBaseRadius(nodeId) {
+          const node = state.nodeById.get(nodeId);
+          if (!node) return 6;
+          const depth = state.depthById.get(node.id) ?? 2;
+          const sizeFactor = depth >= 2 ? 0.9 : depth === 1 ? 1 : 1.08;
+          return Math.max(2.8, (node.symbolSize / 2) * sizeFactor);
+        }
+
+        function formatExportTime() {
+          const d = new Date();
+          const pad = (n) => String(n).padStart(2, "0");
+          return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(
+            d.getHours()
+          )}:${pad(d.getMinutes())}`;
+        }
+
+        function drawExportWatermark(ctx, width, height, centerX, centerY) {
+          const ts = formatExportTime();
+          const text = "AI左右未来公众号";
+
+          ctx.save();
+          ctx.globalAlpha = 0.1;
+          ctx.fillStyle = "#111";
+          ctx.font = '600 26px "PingFang SC", "Microsoft YaHei", sans-serif';
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.translate(centerX, centerY);
+          ctx.rotate(-Math.PI / 8);
+          ctx.fillText(text, 0, 0);
+          ctx.restore();
+
+          ctx.save();
+          ctx.globalAlpha = 0.26;
+          ctx.fillStyle = "#111";
+          ctx.font = '500 22px "PingFang SC", "Microsoft YaHei", sans-serif';
+          ctx.textAlign = "right";
+          ctx.textBaseline = "bottom";
+          ctx.fillText(`导出时间 ${ts}`, width - 24, height - 18);
+          ctx.restore();
+        }
+
+        function buildExportImage(scope) {
+          const selection = buildExportSelection(scope);
+          const selectedNodes = state.nodes.filter((n) => selection.nodeIds.has(n.id));
+          if (selectedNodes.length === 0) {
+            throw new Error("No nodes to export");
+          }
+
+          const width = 2000;
+          const height = 1280;
+          const padding = 90;
+
+          let maxBaseRadius = 0;
+          selectedNodes.forEach((node) => {
+            maxBaseRadius = Math.max(maxBaseRadius, nodeBaseRadius(node.id));
+          });
+          const coreRadius = Math.max(maxBaseRadius * 1.2, 24);
+
+          let minX = Infinity;
+          let minY = Infinity;
+          let maxX = -Infinity;
+          let maxY = -Infinity;
+          selectedNodes.forEach((node) => {
+            const radius =
+              selection.centerId === node.id && scope !== "all"
+                ? coreRadius
+                : nodeBaseRadius(node.id);
+            const depth = state.depthById.get(node.id) ?? 2;
+            const font = Math.max(10, 16 - (depth >= 2 ? 2 : 0));
+            const labelW = node.name.length * font * 0.62 + 10;
+            minX = Math.min(minX, node.x - radius - 6);
+            maxX = Math.max(maxX, node.x + radius + labelW);
+            minY = Math.min(minY, node.y - radius - 6);
+            maxY = Math.max(maxY, node.y + radius + 6);
+          });
+
+          const graphW = Math.max(1, maxX - minX);
+          const graphH = Math.max(1, maxY - minY);
+          const scale = Math.min((width - padding * 2) / graphW, (height - padding * 2) / graphH);
+          const offsetX = (width - graphW * scale) / 2 - minX * scale;
+          const offsetY = (height - graphH * scale) / 2 - minY * scale;
+
+          const canvas = document.createElement("canvas");
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext("2d");
+
+          ctx.fillStyle = "#e6e6e8";
+          ctx.fillRect(0, 0, width, height);
+
+          selection.links.forEach((link) => {
+            const source = state.nodeById.get(link.source);
+            const target = state.nodeById.get(link.target);
+            if (!source || !target) return;
+            const depth = Math.max(
+              state.depthById.get(source.id) ?? 2,
+              state.depthById.get(target.id) ?? 2
+            );
+            const color = state.categories[source.category].itemStyle.color;
+            const direct =
+              selection.centerId != null &&
+              (link.source === selection.centerId || link.target === selection.centerId);
+            const alpha = direct ? 0.72 : depth >= 2 ? 0.12 : 0.24;
+            const lineW = direct ? (depth >= 2 ? 1.8 : 2.4) : depth >= 2 ? 0.9 : 1.25;
+
+            ctx.beginPath();
+            ctx.moveTo(source.x * scale + offsetX, source.y * scale + offsetY);
+            ctx.lineTo(target.x * scale + offsetX, target.y * scale + offsetY);
+            ctx.strokeStyle = hexToRgba(color, alpha);
+            ctx.lineWidth = lineW * Math.max(1, scale * 0.45);
+            ctx.stroke();
+          });
+
+          selectedNodes.forEach((node) => {
+            const color = state.categories[node.category].itemStyle.color;
+            const depth = state.depthById.get(node.id) ?? 2;
+            const radius =
+              selection.centerId === node.id && scope !== "all"
+                ? coreRadius
+                : nodeBaseRadius(node.id);
+            const opacity = depth >= 2 ? 0.78 : 1;
+            const x = node.x * scale + offsetX;
+            const y = node.y * scale + offsetY;
+            const drawR = radius * Math.max(1, scale * 0.45);
+
+            ctx.beginPath();
+            ctx.arc(x, y, drawR, 0, Math.PI * 2);
+            ctx.fillStyle = hexToRgba(color, opacity);
+            ctx.fill();
+            ctx.strokeStyle = "rgba(255,255,255,0.55)";
+            ctx.lineWidth = Math.max(1, scale * 0.25);
+            ctx.stroke();
+
+            const fontSize = (depth >= 2 ? 12 : 15) * Math.max(1, scale * 0.45);
+            ctx.font = `${fontSize}px "PingFang SC", "Microsoft YaHei", sans-serif`;
+            ctx.textBaseline = "middle";
+            ctx.fillStyle = depth >= 2 ? "rgba(23,23,23,0.7)" : "#171717";
+            ctx.fillText(node.name, x + drawR + 8, y);
+          });
+
+          const centerNode = state.nodeById.get(selection.centerId);
+          const centerX = centerNode ? centerNode.x * scale + offsetX : width / 2;
+          const centerY = centerNode ? centerNode.y * scale + offsetY : height / 2;
+          drawExportWatermark(ctx, width, height, centerX, centerY);
+
+          return canvas.toDataURL("image/png");
+        }
+
+        async function triggerDownload(dataUrl, filename) {
+          if (!dataUrl || !dataUrl.startsWith("data:")) {
+            throw new Error("Invalid export payload");
+          }
+          let url = dataUrl;
+          let revokeUrl = false;
+          try {
+            const blob = await (await fetch(dataUrl)).blob();
+            url = URL.createObjectURL(blob);
+            revokeUrl = true;
+          } catch (err) {
+            console.warn("blob export fallback to data url", err);
+          }
+
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = filename;
+          a.rel = "noopener";
+          document.body.append(a);
+          a.click();
+          a.remove();
+
+          // iOS Safari / in-app browsers may ignore download attribute.
+          if (typeof a.download === "undefined") {
+            window.open(dataUrl, "_blank", "noopener,noreferrer");
+          }
+
+          if (revokeUrl) {
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+          }
         }
 
         function hexToRgba(hex, alpha) {

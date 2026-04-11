@@ -1,0 +1,11 @@
+{
+  "name": "knowledge-tree",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Knowledge graph static site with local npm start and Cloudflare Pages deployment config.",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js",
+    "deploy:cloudflare": "npx wrangler pages deploy ."
+  }
+}
